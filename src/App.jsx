@@ -13,6 +13,9 @@ const SMS_URL="https://dtqmzdteomgjresjfrog.supabase.co/functions/v1/lance-sms";
 const WATCH_VIDEO_URL="/api/watch-video";
 const TTS_URL=`${SUPABASE_URL}/functions/v1/lance-tts`;
 const STT_URL=`${SUPABASE_URL}/functions/v1/lance-stt`;
+// When the cloud ears fail (credits out), talk mode uses the phone's own listening for ten minutes.
+let sttDownAt=0;
+const sttIsDown=()=>sttDownAt&&Date.now()-sttDownAt<10*60*1000;
 // One spoken clip for talk mode: raw MP3 bytes, or null when the voice service is down.
 async function fetchSpeechClip(text){
   try{
@@ -1113,6 +1116,7 @@ export default function App(){
     rec.onerror=()=>{setListening(false);stopMicMeter()};rec.onend=()=>{setListening(false);stopMicMeter()};
     recognitionRef.current=rec;rec.start();
   },[startMicMeter,stopMicMeter]);
+  startListeningRef.current=startListening;
   const toggleMic=useCallback(()=>{
     if(listening){recognitionRef.current?.stop();setListening(false);return}
     const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -1121,6 +1125,8 @@ export default function App(){
   },[listening,startListening]);
   // ─── Talk mode engine (one open mic, own pause detection, barge-in) ───
   const engineRef=useRef(null);
+  const startListeningRef=useRef(null);
+  const stopEngineRef=useRef(null);
   const sendTextRef=useRef(null);
   const loadingRef=useRef(false);
   const replyAbortRef=useRef(null);
@@ -1147,6 +1153,13 @@ export default function App(){
       text=String(d.text||"").trim();
     }catch(e){
       console.error("Lance could not transcribe:",e);
+      const SRok=window.SpeechRecognition||window.webkitSpeechRecognition;
+      if(SRok&&!/locked/.test(String(e.message))){
+        sttDownAt=Date.now();stopEngineRef.current&&stopEngineRef.current();setTeachMode(true);
+        setVoiceNote("Using the iPhone voice for now.");
+        setTimeout(()=>startListeningRef.current&&startListeningRef.current(),150);
+        return;
+      }
       setVoiceBusy(null);setVoiceNote("I missed that. Say it again.");
       if(engineRef.current)afterReply();
       return;
@@ -1180,6 +1193,7 @@ export default function App(){
     setEngineMode("off");setVoiceBusy(null);setVoiceNote("");
     liveRef.current={pieces:[],current:-1};
   },[]);
+  stopEngineRef.current=stopEngine;
   useEffect(()=>{if(engineRef.current)engineRef.current.muted=micMuted;if(engineRef.current&&!micMuted&&engineRef.current.mode==="paused"&&!voiceBusy&&!loadingRef.current)engineRef.current.listen()},[micMuted,voiceBusy]);
   useEffect(()=>()=>{if(engineRef.current)engineRef.current.stop()},[]);
 
@@ -1191,7 +1205,7 @@ export default function App(){
     }
     // New talk mode: an open mic Lance listens to himself. Needs no speech
     // recognition from the browser, so it works the same on every phone.
-    if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&(window.AudioContext||window.webkitAudioContext)){
+    if(!(sttIsDown()&&(window.SpeechRecognition||window.webkitSpeechRecognition))&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&(window.AudioContext||window.webkitAudioContext)){
       setTeachMode(true);
       startEngine().catch(e=>{
         console.error("Talk mode could not open the mic:",e);
@@ -1453,7 +1467,7 @@ export default function App(){
       if(!eng||!pieces.length)return;
       for(const p of pieces){
         const i=live.pieces.length;live.pieces.push(p);
-        eng.enqueue(speakToken,fetchSpeechClip(p),{onStart:()=>{if(liveRef.current!==live)return;live.current=i;setVoiceBusy(null);setSpeakingIdx(replyIdx);bumpLive()}});
+        eng.enqueue(speakToken,fetchSpeechClip(p),{text:p,onStart:()=>{if(liveRef.current!==live)return;live.current=i;setVoiceBusy(null);setSpeakingIdx(replyIdx);bumpLive()}});
       }
       bumpLive();
     };

@@ -200,7 +200,22 @@ export class VoiceEngine {
       if (bytes) buffer = await this.ctx.decodeAudioData(bytes.slice(0));
     } catch (e) { buffer = null; }
     if (token !== this.playToken) return;
-    if (!buffer) { this.playing = null; this._playNext(token); return; }
+    if (!buffer) {
+      // The cloud voice is down or out of credits: say it in the phone's own voice instead.
+      const text = item.meta && item.meta.text;
+      if (text && typeof window !== "undefined" && window.speechSynthesis) {
+        if (this.mode !== "speaking") { this._resetTurn(); this._setMode("speaking"); }
+        item.meta.onStart && item.meta.onStart();
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = 0.98; u.lang = "en-US";
+        const done = () => { if (token !== this.playToken) return; this.playing = null; this._playNext(token); };
+        u.onend = done; u.onerror = done;
+        this.playing.node = { stop: () => { try { window.speechSynthesis.cancel(); } catch (e) {} } };
+        window.speechSynthesis.speak(u);
+        return;
+      }
+      this.playing = null; this._playNext(token); return;
+    }
     if (this.mode !== "speaking") { this._resetTurn(); this._setMode("speaking"); }
     item.meta && item.meta.onStart && item.meta.onStart();
     const node = this.ctx.createBufferSource();
