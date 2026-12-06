@@ -1106,6 +1106,8 @@ export default function App(){
       tick();
     }catch(e){/* mic level meter is optional, recognition still works without it */}
   },[]);
+  const startListeningRef=useRef(null);
+  const stopEngineRef=useRef(null);
   const startListening=useCallback(()=>{
     if(micMutedRef.current)return;
     const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -1125,8 +1127,6 @@ export default function App(){
   },[listening,startListening]);
   // ─── Talk mode engine (one open mic, own pause detection, barge-in) ───
   const engineRef=useRef(null);
-  const startListeningRef=useRef(null);
-  const stopEngineRef=useRef(null);
   const sendTextRef=useRef(null);
   const loadingRef=useRef(false);
   const replyAbortRef=useRef(null);
