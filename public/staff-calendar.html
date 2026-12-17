@@ -207,7 +207,7 @@
     <div class="field"><label>Location</label><input id="f_loc" placeholder="Main auditorium"></div>
     <div class="two">
       <div class="field"><label>Repeats</label>
-        <select id="f_rep"><option value="">Does not repeat</option><option value="weekly">Every week</option><option value="yearly">Every year</option></select></div>
+        <select id="f_rep"><option value="">Does not repeat</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option></select></div>
       <div class="field"><label>Until (if repeating)</label><input type="date" id="f_until"></div>
     </div>
     <div class="field"><label>Notes for staff</label><textarea id="f_notes" placeholder="Who is responsible, what to prepare, anything the team should know"></textarea></div>
@@ -267,6 +267,18 @@ function occurrences(from,to){
     if(e.repeat==='weekly'){
       let d=parseDate(e.date); const until=e.until?parseDate(e.until):parseDate(to);
       while(d<=until){ const ds=isoDate(d); if(ds>=from&&ds<=to) out.push({...e,date:ds,base:e.date}); d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+7); }
+    } else if(e.repeat==='monthly'){
+      const orig=parseDate(e.date); const fromD=parseDate(from), toD=parseDate(to);
+      const until=e.until?parseDate(e.until):null;
+      let y=Math.max(orig.getFullYear(),fromD.getFullYear()), m=(y===orig.getFullYear()&&y>=fromD.getFullYear()&&orig.getFullYear()>=fromD.getFullYear())?orig.getMonth():(y===fromD.getFullYear()?Math.max(0,fromD.getMonth()-1):0);
+      if(y>orig.getFullYear()) m=y===fromD.getFullYear()?Math.max(0,fromD.getMonth()-1):0;
+      for(;;){
+        const last=new Date(y,m+1,0).getDate();
+        const d=new Date(y,m,Math.min(orig.getDate(),last));
+        if(d>toD) break;
+        if(d>=orig && (!until||d<=until)){ const ds=isoDate(d); if(ds>=from&&ds<=to) out.push({...e,date:ds,base:e.date}); }
+        m++; if(m>11){m=0;y++;}
+      }
     } else if(e.repeat==='yearly'){
       const orig=parseDate(e.date); const fromD=parseDate(from), toD=parseDate(to);
       const until=e.until?parseDate(e.until):null;
@@ -306,7 +318,7 @@ function evHTML(o,showDate){
   const when=(showDate?fmtDate(o.date)+' ':'')+(o.start?fmtTime(o.start)+(o.end?' to '+fmtTime(o.end):''):'All day');
   return `<div class="ev"><div class="bar" style="background:${COLORS[o.cat]||COLORS.Other}"></div>
     <div style="flex:1;min-width:0"><div class="t">${esc(o.title)}</div>
-    <div class="m">${when}${o.loc?' · '+esc(o.loc):''}${o.repeat==='weekly'?' · weekly':o.repeat==='yearly'?' · yearly':''}${o.by?' · added by '+esc(o.by):''}</div>
+    <div class="m">${when}${o.loc?' · '+esc(o.loc):''}${o.repeat==='weekly'?' · weekly':o.repeat==='monthly'?' · monthly':o.repeat==='yearly'?' · yearly':''}${o.by?' · added by '+esc(o.by):''}</div>
     ${o.notes?`<div class="n">${esc(o.notes)}</div>`:''}</div>
     <div class="act"><button class="ghost" onclick="openEvent('${o.id}')">Edit</button></div></div>`;
 }
@@ -542,7 +554,7 @@ function showPreview(p){
     <div class="two"><div class="field"><label>Start</label><input type="time" id="pe_start_${i}" value="${esc(e.start)}"></div>
       <div class="field"><label>End</label><input type="time" id="pe_end_${i}" value="${esc(e.end)}"></div></div>
     <div class="field"><label>Location</label><input id="pe_loc_${i}" value="${esc(e.loc)}"></div>
-    <div class="two"><div class="field"><label>Repeats</label><select id="pe_rep_${i}"><option value="" ${!e.repeat?'selected':''}>Does not repeat</option><option value="weekly" ${e.repeat==='weekly'?'selected':''}>Every week</option><option value="yearly" ${e.repeat==='yearly'?'selected':''}>Every year</option></select></div>
+    <div class="two"><div class="field"><label>Repeats</label><select id="pe_rep_${i}"><option value="" ${!e.repeat?'selected':''}>Does not repeat</option><option value="weekly" ${e.repeat==='weekly'?'selected':''}>Every week</option><option value="monthly" ${e.repeat==='monthly'?'selected':''}>Every month</option><option value="yearly" ${e.repeat==='yearly'?'selected':''}>Every year</option></select></div>
       <div class="field"><label>Until</label><input type="date" id="pe_until_${i}" value="${esc(e.until)}"></div></div>
     <div class="field"><label>Notes for staff</label><textarea id="pe_notes_${i}">${esc(e.notes)}</textarea></div>
     <div class="row" style="justify-content:flex-end"><button class="ghost" onclick="document.getElementById('pv_e${i}').remove()">Skip</button><button class="gold" onclick="acceptEvent(${i})">${isEdit?'Save changes':'Add to calendar'}</button></div></div>`; });
