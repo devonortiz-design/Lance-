@@ -35,6 +35,10 @@ nav.tabs button{background:none;border:0;color:rgba(255,255,255,.72);padding:10p
 nav.tabs button[aria-selected="true"]{background:var(--surface);color:var(--navy)}
 .tabs .count{display:inline-block;min-width:1.4em;margin-left:6px;padding:0 .4em;border-radius:999px;background:var(--flag);color:#fff;font-size:.72rem;line-height:1.5}
 
+#bankWarn{max-width:948px;margin:16px auto 0;padding:10px 14px;border-radius:8px;background:var(--flag-soft);color:var(--flag);font-size:.9rem}
+#bankWarn button{background:none;border:0;padding:0;margin-left:6px;color:inherit;font-weight:600;text-decoration:underline;cursor:pointer}
+@media (max-width:980px){#bankWarn{margin-left:16px;margin-right:16px}}
+.acct{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 main{max-width:980px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:18px}
 h2{font-family:var(--serif);color:var(--ink-head);font-size:1.25rem;margin:0}
 h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px;font-weight:600}
@@ -144,11 +148,12 @@ td select{max-width:12rem;padding:5px 6px;font-size:.85rem}
         <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
         <button role="tab" data-tab="transactions" aria-selected="false">Transactions</button>
         <button role="tab" data-tab="review" aria-selected="false">Needs review<span class="count" id="flagCount" hidden></span></button>
-        <button role="tab" data-tab="import" aria-selected="false">Import bank file</button>
+        <button role="tab" data-tab="import" aria-selected="false">Bank</button>
         <button role="tab" data-tab="report" aria-selected="false">Board report</button>
       </nav>
     </div>
   </header>
+  <div id="bankWarn" class="no-print" role="status" hidden></div>
   <main id="view" aria-live="polite"></main>
 </div>
 <div class="toast" id="toast" role="status" hidden></div>
@@ -168,7 +173,7 @@ const fmtDate = d => { const [y, m, dd] = d.split("-").map(Number); return new D
 function toast(t){ const el = $("#toast"); el.textContent = t; el.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => el.hidden = true, 3200); }
 
 let key = ""; try { key = localStorage.getItem(KEY_STORE) || ""; } catch {}
-const S = { rows: [], cats: { income: [], expense: [] }, tab: "overview", month: null, txMonth: "all", q: "", confirmId: null, pending: null, summary: {} };
+const S = { rows: [], cats: { income: [], expense: [] }, tab: "overview", month: null, txMonth: "all", q: "", confirmId: null, pending: null, bank: null, bankBusy: "", bankDrop: null, summary: {} };
 
 async function call(action, extra = {}, k = key){
   const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json", apikey: ANON, Authorization: "Bearer " + ANON, "x-books-key": k }, body: JSON.stringify({ action, ...extra }) });
@@ -194,6 +199,7 @@ async function unlock(code){
   S.cats = d.categories;
   $("#gate").hidden = true; $("#app").hidden = false;
   await load();
+  bankBoot();
 }
 $("#lockBtn").onclick = () => { key = ""; try { localStorage.removeItem(KEY_STORE); } catch {} S.rows = []; $("#app").hidden = true; $("#gate").hidden = false; $("#gateCode").value = ""; };
 
@@ -236,6 +242,8 @@ function render(){
   document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === S.tab));
   const flagged = S.rows.filter(r => r.review).length;
   $("#flagCount").hidden = !flagged; $("#flagCount").textContent = flagged;
+  const w = bankProblem(); $("#bankWarn").hidden = !w;
+  if (w){ $("#bankWarn").innerHTML = `${esc(w)} <button type="button">Open Bank</button>`; $("#bankWarn button").onclick = () => { S.tab = "import"; render(); }; }
   ({ overview, transactions, review, importView, report })[S.tab === "import" ? "importView" : S.tab]();
 }
 function monthPicker(id, val, withAll){
@@ -245,7 +253,7 @@ function monthPicker(id, val, withAll){
 
 /* ---------- overview ---------- */
 function overview(){
-  if (!S.rows.length) { $("#view").innerHTML = `<div class="panel empty"><strong>No transactions yet.</strong><br>Start on the Import bank file tab.</div>`; return; }
+  if (!S.rows.length) { $("#view").innerHTML = `<div class="panel empty"><strong>No transactions yet.</strong><br>Start on the Bank tab.</div>`; return; }
   const ms = monthsList(); const i = ms.indexOf(S.month); const prev = ms[i + 1];
   const t = totals(inMonth(S.month)), p = prev ? totals(inMonth(prev)) : null;
   const delta = (a, b) => b == null ? "" : (Math.round(a) === Math.round(b) ? `Same as ${monthShort(prev)}` : `${a > b ? "Up" : "Down"} ${money0(Math.abs(a - b))} from ${monthShort(prev)}`);
@@ -340,6 +348,100 @@ function review(){
   bindRows();
 }
 
+/* ---------- bank feed ---------- */
+const LINK_STORE = "vbc_books_link";
+const ago = t => { const h = (Date.now() - Date.parse(t)) / 36e5; return h < 1 ? "less than an hour ago" : h < 48 ? `${Math.round(h)} hour${Math.round(h) === 1 ? "" : "s"} ago` : `${Math.round(h / 24)} days ago`; };
+const LOGIN_ERRS = ["ITEM_LOGIN_REQUIRED", "PENDING_EXPIRATION", "PENDING_DISCONNECT", "ACCESS_NOT_GRANTED", "NO_ACCOUNTS"];
+function bankProblem(){
+  for (const l of S.bank?.links || []){
+    if (l.status === "choose") return `${l.institution} is connected. Pick which accounts belong in the books.`;
+    if (l.status === "error") return LOGIN_ERRS.includes(l.error_code) ? `${l.institution} needs you to sign in again. New transactions have stopped.` : `The last check with ${l.institution} failed. New transactions may be missing.`;
+    const t = l.bank_updated_at || l.last_synced_at;
+    if (t && Date.now() - Date.parse(t) > 3 * 864e5) return `${l.institution} hasn't sent an update in ${Math.round((Date.now() - Date.parse(t)) / 864e5)} days.`;
+  }
+  return "";
+}
+function bankPanel(){
+  const b = S.bank;
+  if (!b) return `<section class="panel muted">Checking the bank connection…</section>`;
+  if (S.bankBusy) return `<section class="panel muted">${esc(S.bankBusy)}</section>`;
+  if (!b.ready) return `<section class="panel"><strong>One setup step left</strong><p class="small" style="margin:4px 0 0">The Plaid keys need to be saved on the server. After that, the Connect Wells Fargo button shows up here.</p></section>`;
+  if (!b.links.length) return `<section class="panel"><div class="row spread"><div style="flex:1 1 260px"><strong>Sign in once at Wells Fargo</strong><div class="small muted">You sign in on the bank's own page through Plaid. VBC Books never sees the password.</div></div><button class="btn" id="bankGo">Connect Wells Fargo</button></div></section>`;
+  return b.links.map(l => {
+    const name = a => `${esc(a.name)}${a.mask ? ` ending ${esc(a.mask)}` : ""}`, id = esc(l.item_id);
+    if (l.status === "choose") return `<section class="panel"><strong>Which accounts belong in the church books?</strong>
+      ${l.accounts.map(a => `<label class="acct"><input type="checkbox" data-acct="${esc(a.id)}"> <span>${name(a)} <span class="muted small">${esc(a.kind || "")}</span></span></label>`).join("")}
+      <p class="small muted">Leave personal accounts unchecked. Transactions come in from ${fmtDate(l.start_date)}, ${l.start_date.slice(0,4)} forward.</p>
+      <div class="row"><button class="btn" data-bank-start="${id}">Start importing</button><button class="btn ghost" data-bank-drop="${id}">Disconnect</button></div></section>`;
+    const relog = l.status === "error" && LOGIN_ERRS.includes(l.error_code);
+    return `<section class="panel"><div class="row spread"><div style="flex:1 1 260px"><strong>${esc(l.institution)}</strong> <span class="pill ${l.status === "error" ? "flag" : "in"}">${l.status === "error" ? "Needs attention" : "Connected"}</span>
+      <div class="small muted">${l.accounts.filter(a => l.account_ids.includes(a.id)).map(name).join(", ")}</div>
+      <div class="small muted">${l.last_synced_at ? `Last checked ${ago(l.last_synced_at)}` : "Not checked yet"}</div>${l.status === "error" && !relog ? `<div class="small" style="color:var(--flag)">Error: ${esc(l.error_code)}</div>` : ""}</div>
+      <div class="row">${S.bankDrop === l.item_id ? `<span class="confirm">Stop the feed? Recorded transactions stay. <button class="btn danger" data-bank-drop-yes="${id}">Disconnect</button><button class="btn ghost" data-bank-keep>Keep</button></span>`
+      : `${relog ? `<button class="btn" data-bank-relog="${id}">Sign in again</button>` : `<button class="btn" id="bankSync">Check now</button>`}<button class="btn ghost" data-bank-drop="${id}">Disconnect</button>`}</div></div></section>`;
+  }).join("");
+}
+async function bankLoad(){ try { S.bank = await call("bank_status"); } catch (e) { if (!S.bank) S.bank = { ready: false, links: [] }; toast(e.message); } }
+async function bankDo(msg, fn){
+  S.bankBusy = msg; S.bankDrop = null; render();
+  let note = "";
+  try { note = await fn() || ""; } catch (e) { note = e.message; }
+  await bankLoad(); S.bankBusy = "";
+  render();
+  if (note) toast(note);
+}
+const syncNote = d => d.failed ? "The bank check didn't go through." : d.busy ? "A check is already running." : d.added ? `Added ${d.added}.${d.flagged ? ` ${d.flagged} need review.` : ""}` : d.preparing ? "Wells Fargo is still gathering your history. Check again in a few minutes." : "Up to date.";
+const bankSync = () => bankDo("Checking with the bank…", async () => { const d = await call("bank_sync"); if (d.added) await load(); return syncNote(d); });
+function plaidScript(){
+  return window.Plaid ? Promise.resolve() : new Promise((ok, no) => { const s = document.createElement("script"); s.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js"; s.onload = ok; s.onerror = () => no(new Error("Plaid didn't load. Check for an ad blocker and try again.")); document.head.append(s); });
+}
+async function openLink(itemId, back){
+  try {
+    await plaidScript();
+    let st;
+    if (back) st = JSON.parse(localStorage.getItem(LINK_STORE) || "null");
+    else {
+      const d = await call("bank_link_token", itemId ? { item_id: itemId } : {});
+      st = { token: d.link_token, itemId: itemId || null };
+      try { localStorage.setItem(LINK_STORE, JSON.stringify(st)); } catch {}
+    }
+    if (!st) return toast("That sign-in expired. Start again from the Bank tab.");
+    const clear = () => { try { localStorage.removeItem(LINK_STORE); } catch {} };
+    Plaid.create({
+      token: st.token, ...(back ? { receivedRedirectUri: back } : {}),
+      onSuccess: (pub, meta) => { clear(); S.tab = "import";
+        if (st.itemId) bankSync();
+        else bankDo("Saving the connection…", async () => { await call("bank_connect", { public_token: pub, institution: meta?.institution?.name }); return "Connected. Now pick the church accounts."; }); },
+      onExit: err => { clear(); if (err) toast(err.display_message || "The bank sign-in didn't finish. Try again."); },
+    }).open();
+  } catch (e) { toast(e.message); }
+}
+function bindBank(){
+  const on = (sel, fn) => document.querySelectorAll(sel).forEach(b => b.onclick = () => fn(b));
+  on("#bankGo", b => { b.disabled = true; openLink().finally(() => b.disabled = false); });
+  on("#bankSync", bankSync);
+  on("[data-bank-relog]", b => openLink(b.dataset.bankRelog));
+  on("[data-bank-start]", b => {
+    const ids = [...document.querySelectorAll("[data-acct]:checked")].map(x => x.dataset.acct);
+    if (!ids.length) return toast("Pick at least one church account.");
+    bankDo("Bringing in transactions. The first run takes a minute or two…", async () => { const d = await call("bank_start", { item_id: b.dataset.bankStart, account_ids: ids }); if (d.added) await load(); return syncNote(d); });
+  });
+  on("[data-bank-drop]", b => { S.bankDrop = b.dataset.bankDrop; const l = S.bank.links.find(x => x.item_id === S.bankDrop); if (l.status === "choose") dropBank(S.bankDrop); else render(); });
+  on("[data-bank-keep]", () => { S.bankDrop = null; render(); });
+  on("[data-bank-drop-yes]", b => dropBank(b.dataset.bankDropYes));
+}
+const dropBank = id => bankDo("Disconnecting…", async () => { await call("bank_disconnect", { item_id: id }); return "Disconnected."; });
+async function bankBoot(){
+  const back = new URLSearchParams(location.search).has("oauth_state_id") ? location.href : "";
+  if (back) { history.replaceState(null, "", location.pathname); S.tab = "import"; }
+  await bankLoad(); render();
+  if (back) return openLink(null, back);
+  const l = S.bank.links.find(x => x.status === "active");
+  if (l && (!l.last_synced_at || Date.now() - Date.parse(l.last_synced_at) > 36e5)) {
+    try { const d = await call("bank_sync"); if (d.added) { await load(); toast(syncNote(d)); } await bankLoad(); if (S.tab === "overview" || S.tab === "import") render(); } catch {}
+  }
+}
+
 /* ---------- import ---------- */
 function parseCSV(text){
   const rows = []; let row = [], f = "", q = false;
@@ -381,7 +483,9 @@ function bankRows(text){
 function importView(){
   const p = S.pending;
   $("#view").innerHTML = `
-    <div><h2>Import bank file</h2><p class="muted" style="margin:4px 0 0">Bring in new Wells Fargo transactions. Anything already in the books gets skipped, so a file that overlaps last month causes no double counting.</p></div>
+    <div><h2>Bank connection</h2><p class="muted" style="margin:4px 0 0">Wells Fargo sends new transactions here on its own. It reads the account and has no way to move money.</p></div>
+    ${bankPanel()}
+    <div><h2>Import a file instead</h2><p class="muted" style="margin:4px 0 0">Bring in new Wells Fargo transactions. Anything already in the books gets skipped, so a file that overlaps last month causes no double counting.</p></div>
     <section class="panel">
       <h3>Get the file from Wells Fargo</h3>
       <ol class="steps small">
@@ -400,6 +504,7 @@ function importView(){
       <p class="small muted" id="importNote" style="margin:8px 0 0">Sorting takes about a minute per 200 transactions. Keep this page open.</p>`
       : `<div class="row"><button class="btn ghost" id="cancelImport">Done</button></div>`}
     </section>` : ""}`;
+  bindBank();
   const drop = $("#drop"), file = $("#file");
   file.onchange = () => file.files[0] && readFile(file.files[0]);
   ["dragenter","dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
