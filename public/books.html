@@ -203,11 +203,30 @@ async function unlock(code){
 }
 $("#lockBtn").onclick = () => { key = ""; try { localStorage.removeItem(KEY_STORE); } catch {} S.rows = []; $("#app").hidden = true; $("#gate").hidden = false; $("#gateCode").value = ""; };
 
+// The database hands back at most 1,000 rows a call, so walk back by date until there are no more.
+async function allRows(){
+  const seen = new Map(); let to;
+  for (;;) {
+    const { rows = [] } = await call("list", to ? { to } : {});
+    const before = seen.size; rows.forEach(r => seen.set(r.id, r));
+    if (rows.length < 1000 || seen.size === before) return [...seen.values()];
+    to = rows[rows.length - 1].date;
+  }
+}
+// Send long bank files a month at a time, so every duplicate check stays under the same limit.
+async function sendFile(action, rows){
+  const months = {}; rows.forEach(r => (months[r.date.slice(0, 7)] ||= []).push(r));
+  const out = { added: 0, duplicates: 0, flagged: 0, newRows: [] };
+  for (const m of Object.keys(months).sort()) {
+    const d = await call(action, { rows: months[m] });
+    out.added += d.added || 0; out.duplicates += d.duplicates || 0; out.flagged += d.flagged || 0; out.newRows.push(...(d.newRows || []));
+  }
+  return out;
+}
 async function load(){
   $("#view").innerHTML = `<div class="empty">Opening the books…</div>`;
   try {
-    const d = await call("list");
-    S.rows = (d.rows || []).map(r => ({ ...r, amount: Number(r.amount) }));
+    S.rows = (await allRows()).map(r => ({ ...r, amount: Number(r.amount) }));
   } catch (err) {
     if (err.locked) return $("#lockBtn").click();
     $("#view").innerHTML = `<div class="panel empty">Couldn't load the books. ${esc(err.message)} <div style="margin-top:10px"><button class="btn" onclick="load()">Try again</button></div></div>`;
@@ -517,7 +536,7 @@ async function readFile(f){
   try {
     const rows = bankRows(await f.text());
     if (!rows.length) return toast("Couldn't find transactions in that file. Download it again as Comma Delimited.");
-    const d = await call("preview", { rows });
+    const d = await sendFile("preview", rows);
     S.pending = { name: f.name, rows, total: rows.length, added: d.added, duplicates: d.duplicates, newRows: d.newRows || [] };
     render();
   } catch (e) { toast(e.locked ? "The passcode changed. Lock and unlock again." : e.message); }
@@ -525,7 +544,7 @@ async function readFile(f){
 async function doImport(){
   const b = $("#doImport"); b.disabled = true; b.textContent = "Adding and sorting…";
   try {
-    const d = await call("import", { rows: S.pending.rows });
+    const d = await sendFile("import", S.pending.rows);
     S.pending = null;
     toast(`Added ${d.added}. ${d.flagged ? d.flagged + " need a quick review." : "All sorted."}`);
     S.tab = d.flagged ? "review" : "overview"; S.month = null;
